@@ -42,5 +42,9 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
 
+    implementation("com.google.android.filament:filament-android:1.70.2")
+    implementation("com.google.android.filament:gltfio-android:1.70.2")
+    implementation("com.google.android.filament:filament-utils-android:1.70.2")
+
     testImplementation("junit:junit:4.13.2")
 }
