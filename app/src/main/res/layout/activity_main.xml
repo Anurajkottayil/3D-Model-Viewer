@@ -25,6 +25,15 @@
             android:textStyle="bold" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnToggleLabels"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="8dp"
+            android:text="@string/labels_on"
+            android:textColor="#E2E8F0" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/btnAddModel"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
@@ -36,6 +45,36 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:background="#0F172A" />
+        android:background="#0F172A">
+
+        <com.infusory.modelviewer.ui.SelectionOverlayView
+            android:id="@+id/selectionOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <com.infusory.modelviewer.ui.PropertyLabelOverlayView
+            android:id="@+id/propertyLabelOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <HorizontalScrollView
+            android:id="@+id/modelStripScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom"
+            android:background="#801E293B"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="6dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <com.google.android.material.chip.ChipGroup
+                android:id="@+id/chipGroupModels"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                app:singleLine="true"
+                xmlns:app="http://schemas.android.com/apk/res-auto" />
+        </HorizontalScrollView>
+    </FrameLayout>
 
 </LinearLayout>
