@@ -2,9 +2,12 @@ package com.infusory.modelviewer.ui
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Shader
+import android.os.SystemClock
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.View
@@ -17,8 +20,8 @@ import kotlin.math.ceil
  * 3D `extras.prop` anchor nodes.
  *
  * Optimizations for low-to-mid-range GPUs (e.g., Moto g04s):
- * - Pre-renders each unique (text, isSelected) label pill into a cached Bitmap,
- *   eliminating 39 drawText + 78 drawRect calls per frame.
+ * - Packs all unique (text, isSelected) label pills into a single texture atlas
+ *   and renders all 39+ labels in a single `Canvas.drawAtlas()` call.
  * - Batches all connector lines into at most 2 `drawLines()` calls and all anchor
  *   dots into 1 `drawPoints()` call.
  * - Coalesces rapid touch-driven layout updates to ~30 FPS.
@@ -27,6 +30,15 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null
 ) : View(context, attrs) {
+
+    private class AtlasSlot(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val width: Float,
+        val height: Float
+    )
 
     private val density = resources.displayMetrics.density
 
@@ -70,11 +82,19 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
         strokeWidth = 6f * density
         strokeCap = Paint.Cap.ROUND
     }
+    private val atlasPaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     private val pool = ArrayList<LabelItem>(64)
-    private val normalBitmapCache = HashMap<String, Bitmap>(64)
-    private val selectedBitmapCache = HashMap<String, Bitmap>(32)
+    private var atlasBitmap: Bitmap? = null
+    private var atlasCanvas: Canvas? = null
+    private var atlasCursorX = 0
+    private var atlasCursorY = 0
+    private var atlasRowHeight = 0
+    private val normalSlots = HashMap<String, AtlasSlot>(64)
+    private val selectedSlots = HashMap<String, AtlasSlot>(32)
+
     private var activeCount = 0
+    private var atlasRenderCount = 0
     private var layoutDirty = false
     private var lastLayoutTimeMs = 0L
     private var pendingFramePosted = false
@@ -90,6 +110,20 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
     private val normalLinePts = FloatArray(MAX_POOL_CAPACITY * 4)
     private val selectedLinePts = FloatArray(MAX_POOL_CAPACITY * 4)
     private val anchorPts = FloatArray(MAX_POOL_CAPACITY * 2)
+    private val atlasVerts = FloatArray(MAX_POOL_CAPACITY * 8)
+    private val atlasTexs = FloatArray(MAX_POOL_CAPACITY * 8)
+    private val atlasIndices = ShortArray(MAX_POOL_CAPACITY * 6) { idx ->
+        val quad = idx / 6
+        val base = (quad * 4).toShort()
+        when (idx % 6) {
+            0 -> base
+            1 -> (base + 1).toShort()
+            2 -> (base + 2).toShort()
+            3 -> base
+            4 -> (base + 2).toShort()
+            else -> (base + 3).toShort()
+        }
+    }
     private var normalLineFloatCount = 0
     private var selectedLineFloatCount = 0
 
@@ -100,11 +134,21 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
     private val vPad = 4f * density
     private val radialOffset = 34f * density
     private val edgeMargin = 8f * density
-    private val bottomReserved = 68f * density
+    private val baseBottomReserved = 68f * density
+    private var bottomReserved = baseBottomReserved
 
     private val deferredInvalidateRunnable = Runnable {
         pendingFramePosted = false
         if (visibility == VISIBLE) {
+            invalidate()
+        }
+    }
+
+    fun setBottomInsetPx(bottomInsetPx: Float) {
+        val updated = baseBottomReserved + bottomInsetPx
+        if (updated != bottomReserved) {
+            bottomReserved = updated
+            layoutDirty = true
             invalidate()
         }
     }
@@ -119,7 +163,7 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
         fovDegrees = fovDeg
         layoutDirty = true
 
-        val now = android.os.SystemClock.uptimeMillis()
+        val now = SystemClock.uptimeMillis()
         if (now - lastLayoutTimeMs >= MIN_UPDATE_INTERVAL_MS) {
             if (pendingFramePosted) {
                 removeCallbacks(deferredInvalidateRunnable)
@@ -140,10 +184,11 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
     override fun onDetachedFromWindow() {
         removeCallbacks(deferredInvalidateRunnable)
         pendingFramePosted = false
-        normalBitmapCache.values.forEach { it.recycle() }
-        normalBitmapCache.clear()
-        selectedBitmapCache.values.forEach { it.recycle() }
-        selectedBitmapCache.clear()
+        atlasCanvas = null
+        atlasBitmap?.recycle()
+        atlasBitmap = null
+        normalSlots.clear()
+        selectedSlots.clear()
         super.onDetachedFromWindow()
     }
 
@@ -154,7 +199,7 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
         if (layoutDirty) {
             recomputeLayout()
             layoutDirty = false
-            lastLayoutTimeMs = android.os.SystemClock.uptimeMillis()
+            lastLayoutTimeMs = SystemClock.uptimeMillis()
         }
 
         if (activeCount == 0) return
@@ -170,11 +215,22 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
         // 2. Batched anchor dots (1 draw call)
         canvas.drawPoints(anchorPts, 0, activeCount * 2, dotPaint)
 
-        // 3. Cached label pill bitmaps (zero drawText / drawRect calls per frame)
-        for (i in 0 until activeCount) {
-            val item = pool[i]
-            val bmp = getOrCreateLabelBitmap(item.text, item.isSelectedModel)
-            canvas.drawBitmap(bmp, item.left, item.top, null)
+        // 3. Single batched Canvas.drawVertices() call for all label pills
+        if (atlasRenderCount > 0 && atlasPaint.shader != null) {
+            canvas.drawVertices(
+                Canvas.VertexMode.TRIANGLES,
+                atlasRenderCount * 8,
+                atlasVerts,
+                0,
+                atlasTexs,
+                0,
+                null,
+                0,
+                atlasIndices,
+                0,
+                atlasRenderCount * 6,
+                atlasPaint
+            )
         }
     }
 
@@ -203,6 +259,7 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
                     continue
                 }
 
+                val slot = getOrCreateAtlasSlot(prop.propertyName, model.isSelected) ?: continue
                 val item = obtainItem(activeCount++)
                 item.text = prop.propertyName
                 item.anchorX = scratchScreen[0]
@@ -210,16 +267,15 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
                 item.modelCenterX = centerX
                 item.modelCenterY = centerY
                 item.isSelectedModel = model.isSelected
-
-                val bmp = getOrCreateLabelBitmap(prop.propertyName, model.isSelected)
-                item.boxWidth = bmp.width.toFloat()
-                item.boxHeight = bmp.height.toFloat()
+                item.boxWidth = slot.width
+                item.boxHeight = slot.height
             }
         }
 
         if (activeCount == 0) {
             normalLineFloatCount = 0
             selectedLineFloatCount = 0
+            atlasRenderCount = 0
             return
         }
 
@@ -235,6 +291,7 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
 
         normalLineFloatCount = 0
         selectedLineFloatCount = 0
+        atlasRenderCount = 0
         for (i in 0 until activeCount) {
             val item = pool[i]
             anchorPts[i * 2] = item.anchorX
@@ -255,31 +312,79 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
                 normalLinePts[idx + 3] = item.lineEndY
                 normalLineFloatCount += 4
             }
+
+            val slot = getOrCreateAtlasSlot(item.text, item.isSelectedModel) ?: continue
+            val base = atlasRenderCount * 8
+            val r = item.left + slot.width
+            val b = item.top + slot.height
+
+            // 4 quad corners: TL, TR, BR, BL
+            atlasVerts[base] = item.left; atlasVerts[base + 1] = item.top
+            atlasVerts[base + 2] = r; atlasVerts[base + 3] = item.top
+            atlasVerts[base + 4] = r; atlasVerts[base + 5] = b
+            atlasVerts[base + 6] = item.left; atlasVerts[base + 7] = b
+
+            atlasTexs[base] = slot.left; atlasTexs[base + 1] = slot.top
+            atlasTexs[base + 2] = slot.right; atlasTexs[base + 3] = slot.top
+            atlasTexs[base + 4] = slot.right; atlasTexs[base + 5] = slot.bottom
+            atlasTexs[base + 6] = slot.left; atlasTexs[base + 7] = slot.bottom
+            atlasRenderCount++
         }
     }
 
-    private fun getOrCreateLabelBitmap(text: String, selected: Boolean): Bitmap {
-        val cache = if (selected) selectedBitmapCache else normalBitmapCache
+    private fun ensureAtlas(): Canvas? {
+        if (atlasBitmap == null) {
+            val bmp = Bitmap.createBitmap(ATLAS_SIZE, ATLAS_SIZE, Bitmap.Config.ARGB_8888)
+            atlasBitmap = bmp
+            atlasCanvas = Canvas(bmp)
+            atlasPaint.shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            atlasCursorX = ATLAS_PADDING
+            atlasCursorY = ATLAS_PADDING
+            atlasRowHeight = 0
+        }
+        return atlasCanvas
+    }
+
+    private fun getOrCreateAtlasSlot(text: String, selected: Boolean): AtlasSlot? {
+        val cache = if (selected) selectedSlots else normalSlots
         cache[text]?.let { return it }
 
+        val c = ensureAtlas() ?: return null
         val textW = textPaint.measureText(text)
         val w = ceil(textW + hPad * 2f).toInt().coerceAtLeast(1)
         val h = ceil(textHeight + vPad * 2f).toInt().coerceAtLeast(1)
-        val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bitmap)
+
+        if (atlasCursorX + w + ATLAS_PADDING > ATLAS_SIZE) {
+            atlasCursorX = ATLAS_PADDING
+            atlasCursorY += atlasRowHeight + ATLAS_PADDING
+            atlasRowHeight = 0
+        }
+        if (atlasCursorY + h + ATLAS_PADDING > ATLAS_SIZE) {
+            return null
+        }
+
+        val left = atlasCursorX.toFloat()
+        val top = atlasCursorY.toFloat()
+        val right = left + w
+        val bottom = top + h
+
         val strokeInset = density
-        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), pillPaint)
+        c.drawRect(left, top, right, bottom, pillPaint)
         c.drawRect(
-            strokeInset * 0.5f,
-            strokeInset * 0.5f,
-            w - strokeInset * 0.5f,
-            h - strokeInset * 0.5f,
+            left + strokeInset * 0.5f,
+            top + strokeInset * 0.5f,
+            right - strokeInset * 0.5f,
+            bottom - strokeInset * 0.5f,
             if (selected) selectedBorderPaint else borderPaint
         )
-        c.drawText(text, hPad, textBaselineOffset, textPaint)
+        c.drawText(text, left + hPad, top + textBaselineOffset, textPaint)
 
-        cache[text] = bitmap
-        return bitmap
+        atlasCursorX += w + ATLAS_PADDING
+        if (h > atlasRowHeight) atlasRowHeight = h
+
+        val slot = AtlasSlot(left, top, right, bottom, w.toFloat(), h.toFloat())
+        cache[text] = slot
+        return slot
     }
 
     private fun obtainItem(index: Int): LabelItem {
@@ -292,5 +397,7 @@ class PropertyLabelOverlayView @JvmOverloads constructor(
     companion object {
         private const val MAX_POOL_CAPACITY = 96
         private const val MIN_UPDATE_INTERVAL_MS = 28L
+        private const val ATLAS_SIZE = 1024
+        private const val ATLAS_PADDING = 2
     }
 }

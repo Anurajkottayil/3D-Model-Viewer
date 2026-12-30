@@ -55,6 +55,7 @@ class FilamentViewportController(
     private var isDestroyed = false
     private var isFrameScheduled = false
     private var lastRenderedFrameNanos = 0L
+    private var pendingRenderFrames = 2
 
     private val frameCallback = Choreographer.FrameCallback { frameTimeNanos ->
         isFrameScheduled = false
@@ -62,23 +63,23 @@ class FilamentViewportController(
             return@FrameCallback
         }
 
-        scheduleNextFrame()
-
-        if (lastRenderedFrameNanos != 0L &&
-            frameTimeNanos - lastRenderedFrameNanos < TARGET_FRAME_INTERVAL_NS
-        ) {
-            return@FrameCallback
-        }
-
-        val activeSwapChain = swapChain ?: return@FrameCallback
-        if (!uiHelper.isReadyToRender) {
-            return@FrameCallback
-        }
-
-        if (renderer.beginFrame(activeSwapChain, frameTimeNanos)) {
-            lastRenderedFrameNanos = frameTimeNanos
-            renderer.render(view)
-            renderer.endFrame()
+        if (pendingRenderFrames > 0) {
+            if (lastRenderedFrameNanos == 0L ||
+                frameTimeNanos - lastRenderedFrameNanos >= TARGET_FRAME_INTERVAL_NS
+            ) {
+                val activeSwapChain = swapChain
+                if (activeSwapChain != null && uiHelper.isReadyToRender) {
+                    if (renderer.beginFrame(activeSwapChain, frameTimeNanos)) {
+                        lastRenderedFrameNanos = frameTimeNanos
+                        renderer.render(view)
+                        renderer.endFrame()
+                        pendingRenderFrames--
+                    }
+                }
+            }
+            if (pendingRenderFrames > 0) {
+                scheduleNextFrame()
+            }
         }
     }
 
@@ -141,6 +142,7 @@ class FilamentViewportController(
                         engine.flushAndWait()
                     }
                     swapChain = engine.createSwapChain(surface)
+                    requestRender(2)
                     Log.i(TAG, "SwapChain created")
                 }
 
@@ -166,6 +168,7 @@ class FilamentViewportController(
                         FAR_PLANE,
                         Camera.Fov.VERTICAL
                     )
+                    requestRender(2)
                 }
             }
             attachTo(surfaceView)
@@ -178,6 +181,16 @@ class FilamentViewportController(
         surfaceView.setOnTouchListener(listener)
     }
 
+    fun requestRender(frames: Int = 2) {
+        if (isDestroyed) return
+        if (frames > pendingRenderFrames) {
+            pendingRenderFrames = frames
+        }
+        if (isResumed) {
+            scheduleNextFrame()
+        }
+    }
+
     fun zoomCameraBy(scaleFactor: Float) {
         if (isDestroyed || !scaleFactor.isFinite() || scaleFactor <= 0f) return
         cameraDistance = (cameraDistance / scaleFactor).coerceIn(MIN_CAMERA_Z, MAX_CAMERA_Z)
@@ -186,12 +199,13 @@ class FilamentViewportController(
             0.0, 0.0, 0.0,
             0.0, 1.0, 0.0
         )
+        requestRender(2)
     }
 
     fun start() {
         if (isDestroyed || isResumed) return
         isResumed = true
-        scheduleNextFrame()
+        requestRender(2)
     }
 
     fun stop() {
