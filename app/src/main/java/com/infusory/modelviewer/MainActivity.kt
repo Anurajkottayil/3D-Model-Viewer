@@ -1,11 +1,18 @@
 package com.infusory.modelviewer
 
+import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.chip.Chip
 import com.google.android.material.chip.ChipGroup
@@ -24,6 +31,8 @@ import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
+    private lateinit var rootLayout: LinearLayout
+    private lateinit var topBar: LinearLayout
     private lateinit var modelCanvas: FrameLayout
     private lateinit var btnAddModel: MaterialButton
     private lateinit var btnToggleLabels: MaterialButton
@@ -40,8 +49,22 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            @Suppress("DEPRECATION")
+            window.statusBarColor = Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = Color.TRANSPARENT
+        }
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+
         setContentView(R.layout.activity_main)
 
+        rootLayout = findViewById(R.id.rootLayout)
+        topBar = findViewById(R.id.topBar)
         modelCanvas = findViewById(R.id.modelCanvas)
         btnAddModel = findViewById(R.id.btnAddModel)
         btnToggleLabels = findViewById(R.id.btnToggleLabels)
@@ -49,6 +72,8 @@ class MainActivity : AppCompatActivity() {
         chipGroupModels = findViewById(R.id.chipGroupModels)
         selectionOverlay = findViewById(R.id.selectionOverlay)
         propertyLabelOverlay = findViewById(R.id.propertyLabelOverlay)
+
+        applySafeAreaInsets()
 
         val controller = FilamentViewportController(this, modelCanvas)
         viewportController = controller
@@ -67,6 +92,43 @@ class MainActivity : AppCompatActivity() {
 
         btnAddModel.setOnClickListener { showModelSelectionDialog() }
         btnToggleLabels.setOnClickListener { togglePropertyLabels() }
+    }
+
+    private fun applySafeAreaInsets() {
+        val topOrigLeft = topBar.paddingLeft
+        val topOrigTop = topBar.paddingTop
+        val topOrigRight = topBar.paddingRight
+        val topOrigBottom = topBar.paddingBottom
+
+        val stripOrigLeft = modelStripScroll.paddingLeft
+        val stripOrigTop = modelStripScroll.paddingTop
+        val stripOrigRight = modelStripScroll.paddingRight
+        val stripOrigBottom = modelStripScroll.paddingBottom
+
+        ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { _, insets ->
+            val topSafe = insets.getInsets(
+                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            topBar.setPadding(
+                topOrigLeft + topSafe.left,
+                topOrigTop + topSafe.top,
+                topOrigRight + topSafe.right,
+                topOrigBottom
+            )
+
+            val bottomSafe = insets.getInsets(
+                WindowInsetsCompat.Type.navigationBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            modelStripScroll.setPadding(
+                stripOrigLeft + bottomSafe.left,
+                stripOrigTop,
+                stripOrigRight + bottomSafe.right,
+                stripOrigBottom + bottomSafe.bottom
+            )
+            propertyLabelOverlay.setBottomInsetPx(bottomSafe.bottom.toFloat())
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(rootLayout)
     }
 
     private fun togglePropertyLabels() {
@@ -148,6 +210,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncSelectionAndOverlay() {
         val manager = sceneManager ?: return
         val controller = viewportController ?: return
+        controller.requestRender(2)
         val selected = manager.selectedModel()
         selectionOverlay.updateSelection(selected, controller.cameraDistance, controller.fovDegrees)
         if (labelsVisible) {

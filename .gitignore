@@ -14,8 +14,9 @@ captures/
 .externalNativeBuild/
 .cxx/
 
-# Local configuration
+# Local configuration & release signing
 local.properties
+keystore.properties
 
 # Keystores & signing
 *.jks
