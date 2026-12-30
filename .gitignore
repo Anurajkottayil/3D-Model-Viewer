@@ -1,0 +1,29 @@
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+*/build/
+
+# Android Studio / IntelliJ IDEA
+.idea/
+*.iml
+*.ipr
+*.iws
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local configuration
+local.properties
+
+# Keystores & signing
+*.jks
+*.keystore
+
+# JVM crash logs & OS files
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
+.DS_Store
+Thumbs.db

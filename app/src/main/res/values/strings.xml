@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Infusory3DViewer</string>
+    <string name="viewer_title">3D Model Viewer</string>
+    <string name="add_model">Add Model</string>
+</resources>
